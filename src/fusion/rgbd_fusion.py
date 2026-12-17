@@ -4,11 +4,14 @@ import numpy as np
 import cv2
 import time
 import torch
+import os
 
 from pathlib import Path
 from ultralytics import YOLO
 
 from src.depth.spatial_localization import get_3d_position
+from src.fusion.integration import yolo_object, bbox_depth, remove_duplicates, draw_object
+from src.fusion.vlm_worker import VLMWorker
 
 
 # ==========================================
@@ -23,9 +26,9 @@ CONFIDENCE = 0.5
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-MODEL_PATH = (
+MODEL_PATH = Path(os.getenv("YOLO_MODEL_PATH", str(
     PROJECT_ROOT / "models" / "yolo" / "yolo11n-seg.pt"
-)
+)))
 
 DEVICE = 0 if torch.cuda.is_available() else "cpu"
 
@@ -81,6 +84,11 @@ def main():
     print("Starting Basira AI...")
     print(f"Device: {DEVICE}")
 
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"YOLO model not found: {MODEL_PATH}. Set YOLO_MODEL_PATH or download the weights."
+        )
+
     # Charger YOLO
     model = YOLO(str(MODEL_PATH))
 
@@ -120,6 +128,17 @@ def main():
     align = rs.align(rs.stream.color)
 
     fps = 0.0
+    frame_id = 0
+    vlm_worker = None
+    latest_vlm = []
+    vlm_status = "disabled"
+    if os.getenv("ENABLE_VLM", "1").lower() not in {"0", "false", "no"}:
+        try:
+            from src.llm import VLM
+            vlm_worker = VLMWorker(VLM(), float(os.getenv("VLM_INTERVAL_SECONDS", "5")))
+        except Exception as exc:
+            print(f"VLM disabled: {exc}")
+            vlm_status = f"error:{type(exc).__name__}"
 
     print("Camera started successfully.")
     print("Press Q to quit.")
@@ -129,6 +148,8 @@ def main():
         while True:
 
             start_time = time.perf_counter()
+            frame_id += 1
+            frame_timestamp = time.time()
 
             # ==================================
             # 1. ACQUISITION RGB-D
@@ -149,9 +170,8 @@ def main():
             if not color_frame or not depth_frame:
                 continue
 
-            color_image = np.asanyarray(
-                color_frame.get_data()
-            )
+            color_image = np.asanyarray(color_frame.get_data())
+            original_rgb = color_image.copy()
 
             depth_image = np.asanyarray(
                 depth_frame.get_data()
@@ -379,21 +399,31 @@ def main():
                     # 7. DONNEES STRUCTUREES
                     # ==================================
 
-                    detected_objects.append({
-                        "object": class_name,
-                        "source": "yolo",
-                        "confidence": confidence,
-                        "distance_m": distance,
-                        "near_distance_m": near_distance,
-                        "distance_3d_m": distance_3d,
-                        "position": position,
-                        "angle_deg": angle,
-                        "coordinates_3d": {
-                            "x": X,
-                            "y": Y,
-                            "z": Z
-                        }
-                    })
+                    detected_objects.append(yolo_object(
+                        class_name, [x1, y1, x2, y2], confidence,
+                        distance_m=distance, near_distance_m=near_distance,
+                        distance_3d_m=distance_3d, position=position.lower(),
+                        angle_deg=angle, coordinates_3d={"x": X, "y": Y, "z": Z},
+                    ))
+
+            # Submit an immutable RGB snapshot. YOLO remains the real-time path.
+            if vlm_worker is not None:
+                vlm_worker.submit(frame_id, frame_timestamp, original_rgb, detected_objects)
+                result_vlm = vlm_worker.poll()
+                if result_vlm is not None:
+                    vlm_status = result_vlm.status
+                    # Results are only used with their matching snapshot. This prevents
+                    # applying old VLM boxes to a newer depth map.
+                    if result_vlm.frame_id == frame_id:
+                        latest_vlm = [dict(obj) for obj in remove_duplicates(
+                            result_vlm.objects, detected_objects)]
+                        for obj in latest_vlm:
+                            obj.update(bbox_depth(depth_frame, depth_meters, obj["bbox"]))
+                    else:
+                        latest_vlm = []
+
+            for obj in latest_vlm:
+                draw_object(annotated_image, obj)
 
             # ==================================
             # 8. CALCUL DES FPS
@@ -452,6 +482,9 @@ def main():
                 break
 
     finally:
+
+        if vlm_worker is not None:
+            vlm_worker.close()
 
         pipeline.stop()
         cv2.destroyAllWindows()
