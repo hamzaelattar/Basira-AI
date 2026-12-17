@@ -15,6 +15,8 @@ class VLMResult:
     timestamp: float
     objects: list[dict]
     status: str
+    image: Any
+    known: list[dict]
 
 
 class VLMWorker:
@@ -62,9 +64,9 @@ class VLMWorker:
                 continue
             try:
                 objects = self.detector.detect_missing_objects(image, known)
-                result = VLMResult(frame_id, timestamp, objects, "ok")
+                result = VLMResult(frame_id, timestamp, objects, "ok", image, known)
             except Exception as exc:  # API/network failures must not stop YOLO.
-                result = VLMResult(frame_id, timestamp, [], f"error:{type(exc).__name__}")
+                result = VLMResult(frame_id, timestamp, [], f"error:{type(exc).__name__}", image, known)
             while not self._stop.is_set():
                 try:
                     self._results.put_nowait(result)

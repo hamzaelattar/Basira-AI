@@ -22,7 +22,7 @@ WIDTH = 640
 HEIGHT = 480
 FPS = 30
 
-CONFIDENCE = 0.5
+CONFIDENCE = float(os.getenv("YOLO_CONFIDENCE", "0.6"))
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -419,6 +419,8 @@ def main():
                             result_vlm.objects, detected_objects)]
                         for obj in latest_vlm:
                             obj.update(bbox_depth(depth_frame, depth_meters, obj["bbox"]))
+                        for obj in latest_vlm:
+                            draw_object(annotated_image, obj)
                     else:
                         latest_vlm = []
 
