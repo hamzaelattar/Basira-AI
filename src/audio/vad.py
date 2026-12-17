@@ -22,6 +22,7 @@ import numpy as np
 SAMPLE_RATE = 16000
 FRAME_SIZE = 512
 FRAME_MS = 1000 * FRAME_SIZE / SAMPLE_RATE
+END_SILENCE_MS = 2000
 
 
 @dataclass
@@ -34,7 +35,7 @@ class SpeechSegmenter:
     """Convert per-frame speech probabilities into complete utterances."""
 
     def __init__(self, threshold=0.5, end_threshold=0.35,
-                 start_ms=160, end_silence_ms=750,
+                 start_ms=160, end_silence_ms=END_SILENCE_MS,
                  pre_roll_ms=320, max_speech_s=20):
         if not 0 <= end_threshold < threshold <= 1:
             raise ValueError("Invalid VAD thresholds")
@@ -102,7 +103,7 @@ class SpeechSegmenter:
 class RealTimeVAD:
     """Silero probability inference with automatic microphone endpointing."""
 
-    def __init__(self, threshold=0.5, end_silence_ms=750):
+    def __init__(self, threshold=0.5, end_silence_ms=END_SILENCE_MS):
         import torch
         from silero_vad import load_silero_vad
 
@@ -120,11 +121,10 @@ class RealTimeVAD:
 
         self.model.reset_states()
         self.segmenter.reset()
-        start = time.monotonic()
-        print("Listening... Speak naturally.", flush=True)
-
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1,
                             dtype="float32", blocksize=FRAME_SIZE) as stream:
+            print("Listening... Speak naturally.", flush=True)
+            start = time.monotonic()
             while True:
                 data, overflow = stream.read(FRAME_SIZE)
                 if overflow:
@@ -198,7 +198,7 @@ def main():
     print("Loading Silero VAD and Whisper...")
     vad = RealTimeVAD()
     stt = SpeechToText(model_size=args.model)
-    stt._get_model()  # Load once before microphone capture.
+    stt.load_model()
     language = None if args.language == "auto" else args.language
     print("Ready. Press Ctrl+C to stop.")
     try:

@@ -1,7 +1,45 @@
+from dataclasses import dataclass
 
-import pyrealsense2 as rs
-import numpy as np
 import cv2
+import numpy as np
+import pyrealsense2 as rs
+
+
+@dataclass(frozen=True)
+class RGBDSnapshot:
+    image: np.ndarray
+    depth_meters: np.ndarray
+    intrinsics: rs.intrinsics
+
+
+def capture_rgbd() -> RGBDSnapshot:
+    """Capture one aligned RGB-D pair and release the camera."""
+    pipeline = rs.pipeline()
+    config = rs.config()
+    config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+    config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+    profile = pipeline.start(config)
+    try:
+        scale = profile.get_device().first_depth_sensor().get_depth_scale()
+        align = rs.align(rs.stream.color)
+        # Let the RGB sensor settle its auto-exposure before selecting the pair.
+        warmup_frames = 30
+        for index in range(warmup_frames + 15):
+            frames = pipeline.wait_for_frames(timeout_ms=2500)
+            if index < warmup_frames:
+                continue
+            aligned = align.process(frames)
+            color = aligned.get_color_frame()
+            depth = aligned.get_depth_frame()
+            if color and depth:
+                return RGBDSnapshot(
+                    image=np.asanyarray(color.get_data()).copy(),
+                    depth_meters=np.asanyarray(depth.get_data()).astype(np.float32) * scale,
+                    intrinsics=depth.profile.as_video_stream_profile().intrinsics,
+                )
+        raise RuntimeError("La RealSense n'a pas fourni d'image avec une profondeur alignée.")
+    finally:
+        pipeline.stop()
 
 
 def main():

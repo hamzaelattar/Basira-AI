@@ -32,7 +32,7 @@ class SpeechToText:
         self.compute_type = compute_type
         self._model = model  # dependency injection for tests
 
-    def _get_model(self):
+    def load_model(self):
         if self._model is None:
             from faster_whisper import WhisperModel
 
@@ -80,7 +80,7 @@ class SpeechToText:
                 return self._empty_result()
             source = np.ascontiguousarray(source)
 
-        segments, info = self._get_model().transcribe(
+        segments, info = self.load_model().transcribe(
             source,
             task="transcribe",
             language=language,
@@ -168,7 +168,7 @@ def main():
     stt = SpeechToText(model_size=args.model)
     # Load before recording to avoid a model download interrupting the demo.
     print("Loading Whisper model...")
-    stt._get_model()
+    stt.load_model()
     if args.mic:
         input("Press Enter when ready to record.")
         audio = record_microphone(args.seconds)
