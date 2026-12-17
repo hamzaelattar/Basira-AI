@@ -1,3 +1,3 @@
 # Basira-AI
 
-![Basira-AI](Architecture globale — Basira IA.png)
+![Architecture globale](Architecture%20globale%20%E2%80%94%20Basira%20IA.png)
