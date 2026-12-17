@@ -10,8 +10,9 @@ from pathlib import Path
 from ultralytics import YOLO
 
 from src.depth.spatial_localization import get_3d_position
-from src.fusion.integration import yolo_object, bbox_depth, remove_duplicates, draw_object
+from src.fusion.integration import yolo_object, bbox_depth, remove_duplicates
 from src.fusion.vlm_worker import VLMWorker
+from src.safety.decision import assess_danger
 
 
 # ==========================================
@@ -130,7 +131,7 @@ def main():
     fps = 0.0
     frame_id = 0
     vlm_worker = None
-    latest_vlm = []
+    last_alert_at = float("-inf")
     vlm_status = "disabled"
     if os.getenv("ENABLE_VLM", "1").lower() not in {"0", "false", "no"}:
         try:
@@ -256,6 +257,9 @@ def main():
 
                     # Verification des mesures
                     if valid_depth.size < 30:
+                        detected_objects.append(yolo_object(
+                            class_name, [x1, y1, x2, y2], confidence,
+                        ))
 
                         cv2.rectangle(
                             annotated_image,
@@ -295,6 +299,10 @@ def main():
                     )
 
                     if coordinates is None:
+                        detected_objects.append(yolo_object(
+                            class_name, [x1, y1, x2, y2], confidence,
+                            distance_m=distance, near_distance_m=near_distance,
+                        ))
 
                         draw_text(
                             annotated_image,
@@ -406,26 +414,27 @@ def main():
                         angle_deg=angle, coordinates_3d={"x": X, "y": Y, "z": Z},
                     ))
 
-            # Submit an immutable RGB snapshot. YOLO remains the real-time path.
+            # A VLM box belongs to the RGB and depth captured together.
+            vlm_objects = []
             if vlm_worker is not None:
-                vlm_worker.submit(frame_id, frame_timestamp, original_rgb, detected_objects)
+                vlm_worker.submit(
+                    frame_id, frame_timestamp, original_rgb, detected_objects,
+                    depth_snapshot=(depth_frame, depth_meters),
+                )
                 result_vlm = vlm_worker.poll()
-                if result_vlm is not None:
+                if result_vlm is not None and result_vlm.depth_snapshot is not None:
                     vlm_status = result_vlm.status
-                    # Results are only used with their matching snapshot. This prevents
-                    # applying old VLM boxes to a newer depth map.
-                    if result_vlm.frame_id == frame_id:
-                        latest_vlm = [dict(obj) for obj in remove_duplicates(
-                            result_vlm.objects, detected_objects)]
-                        for obj in latest_vlm:
-                            obj.update(bbox_depth(depth_frame, depth_meters, obj["bbox"]))
-                        for obj in latest_vlm:
-                            draw_object(annotated_image, obj)
-                    else:
-                        latest_vlm = []
+                    snapshot_frame, snapshot_depth = result_vlm.depth_snapshot
+                    for obj in remove_duplicates(result_vlm.objects, result_vlm.known):
+                        vlm_objects.append({
+                            **obj, **bbox_depth(snapshot_frame, snapshot_depth, obj["bbox"]),
+                        })
 
-            for obj in latest_vlm:
-                draw_object(annotated_image, obj)
+            decision = assess_danger([*detected_objects, *vlm_objects])
+            if decision.message and start_time - last_alert_at >= 2.0:
+                print(decision.message)
+                last_alert_at = start_time
+            draw_text(annotated_image, f"Safety: {decision.level}", 10, 20, (255, 255, 255))
 
             # ==================================
             # 8. CALCUL DES FPS
